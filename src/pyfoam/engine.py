@@ -35,8 +35,10 @@ algorithm's content:
   event at a time, so the stream — and only the stream — differs.
 
 Left out, because they touch neither the algorithm nor the events: the
-weight histogram and ``TFoamMaxwt`` monitor, the debug histograms, and the
-predefined and inhibited divisions ROOT's tutorials never set. Where ROOT
+weight histogram, the debug histograms, and the predefined and inhibited
+divisions ROOT's tutorials never set. The ``TFoamMaxwt`` monitor is kept, as
+:mod:`pyfoam.monitor`: it is what ``GetWtParams`` reads its weight limit
+from, and so what ``Finalize`` reports as the efficiency. Where ROOT
 only prints an error and carries on into undefined behaviour — a density
 with no positive value, a cell with no edge to cut — this refuses instead.
 """
@@ -53,6 +55,8 @@ from typing import Any
 import numpy as np
 
 from .cells import Cell
+from .contraction import fmuladd
+from .monitor import WeightMonitor
 from .random import TRandom3
 
 __all__ = ["Foam"]
@@ -198,6 +202,7 @@ class Foam:
         workers: int = 0,
         executor: str = "threads",
         width: int = 0,
+        name: str = "TFOAM",
     ) -> None:
         _check_options(dim, n_sampl, n_bin, opt_drive)
         if workers < 0:
@@ -224,6 +229,8 @@ class Foam:
         self.opt_rej = opt_rej
         self.max_wt_rej = max_wt_rej
         self.chat_level = chat_level
+        #: The foam's name, which is all ROOT's banners say of whose foam they describe.
+        self.name = name
         self.workers = workers
         if width < 0:
             raise ValueError(
@@ -256,6 +263,8 @@ class Foam:
         self.nev_gen = 0.0
         self.wt_max = VLOW
         self.wt_min = HIGH
+        #: ``fMCMonit``: every weight made, binned, for the limit ``GetWtParams`` reports.
+        self.monitor = WeightMonitor()
 
     # -- the build-up -------------------------------------------------------------------
 
@@ -546,6 +555,7 @@ class Foam:
         self.nev_gen += chunk
         self.wt_max = max(self.wt_max, float(mcwts.max()))
         self.wt_min = min(self.wt_min, float(mcwts.min()))
+        self.monitor.fill_many(mcwts)
         if self.opt_rej != 1:
             self._accept_rate = 1.0
             self._spare = (vects, mcwts)
@@ -565,10 +575,12 @@ class Foam:
         self.mc_wt = mcwt
         self.n_calls += 1
         self.sum_wt += mcwt
-        self.sum_wt2 += mcwt * mcwt
+        # ``fSumWt2 += mcwt*mcwt``: one fused instruction where ROOT's compiler contracts
+        self.sum_wt2 = fmuladd(mcwt, mcwt, self.sum_wt2)
         self.nev_gen += 1
         self.wt_max = max(self.wt_max, mcwt)
         self.wt_min = min(self.wt_min, mcwt)
+        self.monitor.fill(mcwt)
 
     def _accept(self, mcwt: float) -> bool:
         """The rejection that makes events of weight one, drawing one number."""
@@ -609,29 +621,62 @@ class Foam:
     def get_integ_mc(self) -> tuple[float, float]:
         """``GetIntegMC``: the Monte-Carlo integral of the events made, and its error.
 
-        An event's weight has mean ``integral / primary`` — the cell's share
-        of the primary against the density's share of the integral — so the
-        integral is the primary times the mean weight, and its error the
-        primary times the standard error of the mean.
+        An event's weight has mean ``integral / primary`` - the cell's share
+        of the primary against the density's share of the integral - so the
+        integral is the primary times the mean weight. The expressions are
+        ROOT's own, in ROOT's order: the relative error is
+        ``sqrt(sumWt2 / sumWt**2 - 1 / nevGen)``, and the error that times
+        the integral.
         """
         if self.nev_gen <= 0.0:
             return 0.0, 0.0
-        mean = self.sum_wt / self.nev_gen
-        spread = math.sqrt(max(self.sum_wt2 / self.nev_gen - mean * mean, 0.0))
-        return (self.prime * mean,
-                self.prime * spread / math.sqrt(self.nev_gen))
+        result = self.prime * self.sum_wt / self.nev_gen
+        relative = self.sum_wt2 / (self.sum_wt * self.sum_wt) - 1 / self.nev_gen
+        return result, result * (math.sqrt(relative) if relative >= 0.0 else math.nan)
+
+    def get_int_norm(self) -> tuple[float, float]:
+        """``GetIntNorm``: what to normalise the events to, and its error.
+
+        Events of weight one are normalised to the Monte-Carlo integral;
+        weighted events - a foam made without rejection - to the primary
+        integral, which is known exactly.
+        """
+        if self.opt_rej == 1:
+            return self.get_integ_mc()
+        return float(self.prime), 0.0
 
     def get_wt_params(self) -> tuple[float, float, float, float]:
-        """``GetWtParams``: how many events, the mean weight, the largest, and their spread."""
+        """How many events, the mean weight, the largest, and their spread."""
         if self.nev_gen <= 0.0:
             return 0.0, 0.0, 0.0, 0.0
         mean = self.sum_wt / self.nev_gen
         spread = math.sqrt(max(self.sum_wt2 / self.nev_gen - mean * mean, 0.0))
         return (self.nev_gen, mean, self.wt_max, spread)
 
+    def weight_limit(self, eps: float = 0.0005) -> tuple[float, float, float, str]:
+        """``GetWtParams(eps, aveWt, wtMax, sigma)``: ROOT's three, and what it prints.
+
+        The mean weight, the limit the largest weight can be cut to while
+        the mean moves by no more than ``eps`` - read from the weight
+        monitor, as ROOT reads it from its ``TFoamMaxwt`` - and the spread
+        of the weights. The text is the monitor's two histograms, which
+        ROOT prints every time it is asked.
+        """
+        _, limit, said = self.monitor.efficiency(eps)
+        if self.nev_gen <= 0.0:
+            return 0.0, limit, 0.0, said
+        mean = self.sum_wt / self.nev_gen
+        # ``fSumWt2/fNevGen - aveWt*aveWt``, contracted as ROOT's compiler contracts it
+        variance = fmuladd(-mean, mean, self.sum_wt2 / self.nev_gen)
+        return mean, limit, (math.sqrt(variance) if variance >= 0.0 else math.nan), said
+
     def finalize(self) -> tuple[float, float]:
-        """``Finalize``: the Monte-Carlo integral and its error, as ``GetIntegMC`` gives them."""
-        return self.get_integ_mc()
+        """``Finalize``: the normalisation and its error, with ROOT's report where it chats."""
+        if self.chat_level > 0:
+            from . import verbosity
+
+            verbosity.finale(self)
+        return self.get_int_norm()
 
 
 # -- the exploration of one cell, shared by every way of running it ---------------------

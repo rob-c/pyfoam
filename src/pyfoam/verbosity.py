@@ -7,6 +7,7 @@ and with ``Chat`` 2 the cell list. Nothing here draws a random number.
 
 from __future__ import annotations
 
+import math
 import sys
 from typing import Any
 
@@ -23,13 +24,17 @@ def _text(text: str) -> str:
     return f"F                   {text:>40}                   F\n"
 
 
-def _integer(name: str, value: int, description: str) -> str:
+def _integer(name: str, value: Any, description: str) -> str:
     return f"F {name:>10} = {value:>10} = {description:>50} F\n"
 
 
 def _real(name: str, value: Any, description: str) -> str:
     shown = value if isinstance(value, str) else f"{value:.8g}"
     return f"F {name:>10} = {shown:>15}   =    {description:>40} F\n"
+
+
+def _pair(name: str, value: float, error: float, description: str) -> str:
+    return f"F {name:>10} = {value:>15.8g} +- {error:>15.8g}  = {description:>25} F\n"
 
 
 def _open() -> str:
@@ -46,7 +51,7 @@ def header(foam: Any) -> None:
         "****************************************",
         "******      TFoam::Initialize    ******",
         "****************************************",
-        "TFOAM",
+        foam.name,
     ):
         text += _text(title)
     text += _real("  Version", "1.02M", "  Release date:  2005.04.10")
@@ -84,6 +89,53 @@ def summary(foam: Any) -> None:
     text += _real("    XDiver", foam.cells[0].driv, "Driver  total integral                 ")
     text += _real("  mcResult", foam.cells[0].intg, "Estimate of the true MC Integral       ")
     _write(text + _close())
+
+
+def finale(foam: Any) -> None:
+    """``TFoam::Finalize``'s report: the generation's totals, weights, integral and efficiency."""
+    result, error = foam.get_integ_mc()
+    average, limit, sigma, _ = foam.weight_limit(0.0005)
+    rule = "----------------------------------------"
+    text = _open()
+    for title in (
+        "****************************************",
+        "******     TFoam::Finalize       ******",
+        "****************************************",
+    ):
+        text += _text(title)
+    text += _integer("    NevGen", _counted(foam.nev_gen),
+                     "Number of generated events in the MC generation   ")
+    text += _integer("    nCalls", foam.n_calls,
+                     "Total number of function calls                    ")
+    text += _text(rule)
+    text += _real("     AveWt", average, "Average MC weight                      ")
+    text += _real("     WtMin", foam.wt_min, "Minimum MC weight (absolute)           ")
+    text += _real("     WtMax", foam.wt_max, "Maximum MC weight (absolute)           ")
+    text += _text(rule)
+    text += _real("    XPrime", foam.prime, "Primary total integral, R_prime        ")
+    text += _real("    XDiver", foam.cells[0].driv, "Driver  total integral, R_loss         ")
+    text += _text(rule)
+    text += _pair("    IntMC", result, error, "Result of the MC Integral")
+    text += _real(" mCerelat", _over(error, result), "Relative error of the MC integral      ")
+    text += _real(" <w>/WtMax", _over(average, limit) if limit > 0.0 else 0.0,
+                  "MC efficiency, acceptance rate")
+    text += _real(" Sigma/<w>", _over(sigma, average), "MC efficiency, variance/ave_wt")
+    text += _real("     WtMax", limit, "WtMax(esp= 0.0005)            ")
+    text += _real("     Sigma", sigma, "variance of MC weight         ")
+    if foam.opt_rej == 1:
+        text += _real("<OveW>/<W>", _over(foam.sum_ove, foam.sum_wt),
+                      "Contrib. of events wt>MaxWtRej")
+    _write(text + _close())
+
+
+def _counted(count: float) -> Any:
+    """A count kept as a double, shown as ROOT's stream shows one: whole where it is whole."""
+    return f"{count:.8g}"
+
+
+def _over(above: float, below: float) -> float:
+    """A ratio as C++ makes it, where nothing generated gives not-a-number rather than an error."""
+    return above / below if below else math.nan
 
 
 def cells(foam: Any) -> None:

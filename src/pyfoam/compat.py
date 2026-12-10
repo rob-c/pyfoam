@@ -21,6 +21,7 @@ vectorised way, with the same distribution ``MakeEvent`` gives.
 
 from __future__ import annotations
 
+import sys
 from typing import Any
 
 import numpy as np
@@ -190,6 +191,15 @@ class TFoam:
         """
         self._integrand = rho
 
+    def SetRhoInt(self, function: Any) -> None:
+        """``SetRhoInt``: the integrand as a plain function of ``(ndim, x)``.
+
+        ROOT's takes a pointer to a global function where ``SetRho`` takes a
+        ``TFoamIntegrand``; ``foam_kanwa.C`` hands its ``Camel2`` over this
+        way. A callable is an integrand here already, so the two are one.
+        """
+        self.SetRho(function)
+
     def SetPseRan(self, random: Any) -> None:
         """The generator events are drawn from: ROOT's ``TRandom``, or PyFoam's ``TRandom3``."""
         self._rng = random
@@ -255,6 +265,7 @@ class TFoam:
             workers=self._workers,
             executor=self._executor,
             width=self._width,
+            name=self._name or "TFOAM",
         )
         self._foam.initialize()
 
@@ -295,13 +306,37 @@ class TFoam:
         """``GetIntegMC``: the Monte-Carlo integral of the events made, and its error."""
         return self._foam_or_refusal().get_integ_mc()
 
-    def Finalize(self) -> tuple[float, float]:
-        """``Finalize``: the Monte-Carlo integral and its error, as ``GetIntegMC`` gives them."""
-        return self.GetIntegMC()
+    def GetIntNorm(self) -> tuple[float, float]:
+        """``GetIntNorm``: what the events are normalised to, and its error."""
+        return self._foam_or_refusal().get_int_norm()
 
-    def GetWtParams(self) -> tuple[float, float, float, float]:
-        """The event count, the mean weight, the largest weight and their spread."""
-        return self._foam_or_refusal().get_wt_params()
+    def Finalize(self) -> tuple[float, float]:
+        """``Finalize``: the normalisation and its error, after ROOT's closing report.
+
+        ROOT's asks its weight monitor for the weight limit on the way,
+        which prints the monitor's two histograms whatever ``Chat`` is; the
+        banner of totals follows where ``Chat`` is on.
+        """
+        foam = self._foam_or_refusal()
+        sys.stdout.write(foam.weight_limit(0.0005)[3])
+        return foam.finalize()
+
+    def GetWtParams(self, eps: float | None = None) -> tuple[float, ...]:
+        """``GetWtParams(eps, aveWt, wtMax, sigma)``: the weights' mean, limit and spread.
+
+        ROOT's is asked with ``eps``, how far the mean weight may move when
+        the largest weights are cut, and answers the mean, the limit that
+        cut allows and the spread - printing its monitor's histograms as it
+        does. Asked without ``eps`` this answers PyFoam's own summary
+        instead: the event count, the mean, the largest weight seen and the
+        spread, and prints nothing.
+        """
+        foam = self._foam_or_refusal()
+        if eps is None:
+            return foam.get_wt_params()
+        average, limit, sigma, said = foam.weight_limit(float(eps))
+        sys.stdout.write(said)
+        return average, limit, sigma
 
     def GetnCalls(self) -> int:
         """How many times the density has been evaluated."""

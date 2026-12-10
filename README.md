@@ -62,11 +62,16 @@ vector, weight = foam.GetMCvect(), foam.GetMCwt()
 
 Every ROOT name the tutorials use is there — `SetkDim`, `SetnCells`,
 `SetnSampl`, `SetnBin`, `SetEvPerBin`, `SetOptDrive`, `SetOptRej`,
-`SetMaxWtRej`, `SetChat`, `SetRho`, `SetPseRan`, `Initialize`,
-`MakeEvent`, `GetMCvect`, `GetMCwt`, `GetPrimary`, `GetIntegMC`,
-`Finalize`, `GetWtParams` — with ROOT's defaults (`nCells` 1000,
-`nSampl` 200, `nBin` 8, `EvPerBin` 25, `OptDrive` 2, `OptRej` 1,
-`MaxWtRej` 1.1) and ROOT's `SetChat` banners.
+`SetMaxWtRej`, `SetChat`, `SetRho`, `SetRhoInt`, `SetPseRan`,
+`Initialize`, `MakeEvent`, `GetMCvect`, `GetMCwt`, `GetPrimary`,
+`GetIntegMC`, `GetIntNorm`, `Finalize`, `GetWtParams` — with ROOT's
+defaults (`nCells` 1000, `nSampl` 200, `nBin` 8, `EvPerBin` 25,
+`OptDrive` 2, `OptRej` 1, `MaxWtRej` 1.1) and ROOT's `SetChat` banners,
+which name the foam as ROOT's do. `Finalize` prints ROOT's closing
+report, and `GetWtParams(eps)` answers ROOT's three — the mean weight,
+the limit the largest weights can be cut to while the mean moves by no
+more than `eps`, and the spread — printing the weight monitor's two
+histograms as ROOT does.
 
 ## The three speeds
 
@@ -141,19 +146,22 @@ installed) takes `--density product|mixture --dim --cells --events
   published reference implementation in the tests. A seed of 0 asks for
   an unrepeatable stream, as in ROOT; it cannot match ROOT's (ROOT's is
   unrepeatable too — it comes from a `TUUID`).
-- The `TFoamMaxwt` weight monitor, ROOT's debug histograms, and the
-  predefined/inhibited divisions (`SetInhiDiv`, `SetOptPRD`) are not
-  implemented: they touch neither the foam nor the events.
-- The Monte-Carlo integral summary (`GetIntegMC`) agrees with ROOT to
-  the last few bits — ROOT factors the same sums slightly differently —
-  and the tests check it against analytic integrals instead.
+- ROOT's debug histograms and the predefined/inhibited divisions
+  (`SetInhiDiv`, `SetOptPRD`) are not implemented: they touch neither
+  the foam nor the events. The `TFoamMaxwt` weight monitor is
+  (`pyfoam.monitor`), since `GetWtParams` and `Finalize` read it.
+- What a generation reports — `GetIntegMC`, `GetIntNorm`,
+  `GetWtParams(eps)` and `Finalize`'s report — is ROOT's to the last
+  bit: the same sums in the same order, and on arm64 the same two fused
+  multiply-adds ROOT's compiler emits there (`pyfoam.contraction`).
+  The tests check all of it against what ROOT 6.40.04 printed.
 
 ## Installation
 
 ```bash
 pip install .          # from this directory
 pip install .[test]
-pytest                 # 68 tests; the ROOT-oracle ones skip without the oracle
+pytest                 # 85 tests; the ROOT-oracle ones skip without the oracle
 ```
 
 Python ≥ 3.10, NumPy ≥ 1.24 — nothing else.

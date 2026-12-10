@@ -1,0 +1,57 @@
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+F                                                                              F
+F                   ****************************************                   F
+F                    ******      TFoam::Initialize    ******                   F
+F                   ****************************************                   F
+F                                                      FoamX                   F
+F    Version =           1.02M   =                   Release date:  2005.04.10 F
+F       kDim =          2 =  Dimension of the hyper-cubical space              F
+F     nCells =        200 =  Requested number of Cells (half of them active)   F
+F     nSampl =        200 =  No of MC events in exploration of a cell          F
+F       nBin =          8 =  No of bins in histograms, MC exploration of cell  F
+F   EvPerBin =         25 =  Maximum No effective_events/bin, MC exploration   F
+F   OptDrive =          2 =  Type of Driver   =1,2 for Sigma,WtMax             F
+F     OptRej =          0 =  MC rejection on/off for OptRej=0,1                F
+F   MaxWtRej =             1.1   =       Maximum wt in rejection for wt=1 evts F
+F                                                                              F
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+2222222222222222222
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+F                                                                              F
+F                    ***  TFoam::Initialize FINISHED!!!  ***                   F
+F     nCalls =      39800 =            Total number of function calls          F
+F     XPrime =      0.20652323   =     Primary total integral                  F
+F     XDiver =     0.039900385   =     Driver  total integral                  F
+F   mcResult =      0.16662285   =     Estimate of the true MC Integral        F
+F                                                                              F
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+TH1.Print Name  = TFoamMaxwt_hst_Wt1, Entries= 2000, Total sum= 2000
+TH1.Print Name  = TFoamMaxwt_hst_Wt2, Entries= 2000, Total sum= 1622.03
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+F                                                                              F
+F                   ****************************************                   F
+F                    ******     TFoam::Finalize       ******                   F
+F                   ****************************************                   F
+F     NevGen =       2000 = Number of generated events in the MC generation    F
+F     nCalls =      41800 = Total number of function calls                     F
+F                   ----------------------------------------                   F
+F      AveWt =      0.81101689   =     Average MC weight                       F
+F      WtMin =   0.00072201747   =     Minimum MC weight (absolute)            F
+F      WtMax =       1.0401213   =     Maximum MC weight (absolute)            F
+F                   ----------------------------------------                   F
+F     XPrime =      0.20652323   =     Primary total integral, R_prime         F
+F     XDiver =     0.039900385   =     Driver  total integral, R_loss          F
+F                   ----------------------------------------                   F
+F      IntMC =      0.16749383 +-   0.00065740322  = Result of the MC Integral F
+F   mCerelat =      0.00392494   =     Relative error of the MC integral       F
+F  <w>/WtMax =      0.82756825   =              MC efficiency, acceptance rate F
+F  Sigma/<w> =      0.17552865   =              MC efficiency, variance/ave_wt F
+F      WtMax =            0.98   =              WtMax(esp= 0.0005)             F
+F      Sigma =       0.1423567   =              variance of MC weight          F
+F                                                                              F
+FFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFFF
+TH1.Print Name  = TFoamMaxwt_hst_Wt1, Entries= 2000, Total sum= 2000
+TH1.Print Name  = TFoamMaxwt_hst_Wt2, Entries= 2000, Total sum= 1622.03
+norm 0.20652323068587378 0
+integmc 0.16749382802760743 0.00065740321732584252
+wtparams 0.81101688885725942 0.97999999999999998 0.14235670027877409

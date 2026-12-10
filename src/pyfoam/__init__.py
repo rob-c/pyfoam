@@ -31,7 +31,7 @@ from .engine import Foam
 from .random import TRandom3
 
 #: The version of this package.
-__version__ = "1.0.0"
+__version__ = "1.1.0"
 
 __all__ = [
     "Cell",
