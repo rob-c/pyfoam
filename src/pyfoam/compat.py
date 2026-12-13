@@ -11,10 +11,9 @@ ROOT's ``TFoam`` samples the unit hypercube and the integrand maps it to
 whatever space it likes; that is kept. ROOT's constructor takes the foam's
 *name* (``new TFoam("FoamX")``), not a density; that is kept too.
 
-What is not kept is ROOT's per-event ``TObjArray`` bookkeeping and the
-weight-histogram monitor (``TFoamMaxwt``): PyFoam's engine holds the same
-answers without them, and the methods ROOT only uses to feed that
-machinery — ``GetHistEdg``, ``GetHistWt`` — are not here. In their place is
+What is not kept is ROOT's filling of its histograms as it goes: the engine
+makes them when they are asked for (:mod:`pyfoam.bookings`), and the methods
+that hand them out - ``GetHistEdg``, ``GetHistWt`` - are not here. There is
 one extension, ``MakeEvents(n)``: a whole batch of events at once, the
 vectorised way, with the same distribution ``MakeEvent`` gives.
 """
@@ -26,6 +25,7 @@ from typing import Any
 
 import numpy as np
 
+from .cells import faults
 from .engine import Foam
 
 __all__ = ["TFoam", "TFoamIntegrand"]
@@ -87,6 +87,29 @@ def _as_random(rng: Any) -> Any:
         f"{rng!r} is not a random generator PyFoam can draw from; give it Rndm() and "
         "RndmArray(n) as ROOT's TRandom has, or rndm(n) as PyFoam's TRandom3 has."
     )
+
+
+def _density_of(integrand: Any) -> Any:
+    """The density the engine evaluates, from an integrand in any form it may take."""
+    if hasattr(integrand, "DensityBatch"):
+        return _BatchedWrap(integrand)
+    if hasattr(integrand, "Density") or callable(integrand):
+        return _DensityWrap(integrand)
+    raise ValueError(
+        f"{integrand!r} is not a density PyFoam can evaluate; it must answer "
+        "Density(ndim, x) as ROOT's TFoamIntegrand does, DensityBatch(points) as a "
+        "vectorised one does, or be callable on one point."
+    )
+
+
+#: The line ``CheckAll`` opens its report with.
+CHECKS = "///////////////////////////// FOAM_Checks /////////////////////////////////"
+
+
+def _say(level: str, text: str) -> None:
+    """A message as ROOT's ``Error``, ``Warning`` and ``Info`` write one, its own newline kept."""
+    sys.stdout.flush()
+    sys.stderr.write(f"{level} in <TFoam::CheckAll>: {text} \n\n")
 
 
 class TFoam:
@@ -190,6 +213,8 @@ class TFoam:
         ``SetRho(void*)``; a callable is taken for that.
         """
         self._integrand = rho
+        if self._foam is not None:  # ROOT's foam asks its density anew for every event
+            self._foam.density = _density_of(rho)
 
     def SetRhoInt(self, function: Any) -> None:
         """``SetRhoInt``: the integrand as a plain function of ``(ndim, x)``.
@@ -203,6 +228,8 @@ class TFoam:
     def SetPseRan(self, random: Any) -> None:
         """The generator events are drawn from: ROOT's ``TRandom``, or PyFoam's ``TRandom3``."""
         self._rng = random
+        if self._foam is not None:
+            self._foam.rng = _as_random(random)
 
     # -- PyFoam's extensions -------------------------------------------------------------
 
@@ -240,17 +267,12 @@ class TFoam:
             raise ValueError(
                 "TFoam::Initialize needs a TFoamIntegrand to sample; pass one to SetRho."
             )
-        if hasattr(self._integrand, "DensityBatch"):
-            density: Any = _BatchedWrap(self._integrand)
-        elif hasattr(self._integrand, "Density") or callable(self._integrand):
-            density = _DensityWrap(self._integrand)
-        else:
-            raise ValueError(
-                f"{self._integrand!r} is not a density PyFoam can evaluate; it must answer "
-                "Density(ndim, x) as ROOT's TFoamIntegrand does, DensityBatch(points) as a "
-                "vectorised one does, or be callable on one point."
-            )
-        self._foam = Foam(
+        self._foam = self._engine(_density_of(self._integrand))
+        self._foam.initialize()
+
+    def _engine(self, density: Any) -> Foam:
+        """The engine of what was set, with nothing built yet."""
+        return Foam(
             density,
             self._dim,
             _as_random(self._rng),
@@ -267,7 +289,23 @@ class TFoam:
             width=self._width,
             name=self._name or "TFOAM",
         )
-        self._foam.initialize()
+
+    def CheckAll(self, level: int) -> int:
+        """``CheckAll(level)``: that every cell and its parent and daughters agree, said where
+        ROOT says it when ``level`` is 1. How many do not is handed back."""
+        cells = self._foam_or_refusal().cells
+        wrong = list(faults(cells))
+        empty = [cell.serial for cell in cells if cell.active and cell.driv == 0]
+        if int(level) == 1:
+            print(CHECKS)
+            for serial, what in wrong:
+                _say("Error", f"ERROR: Cell's no {serial} {what}")
+            for serial in empty:
+                _say("Warning", f"Warning: Cell no. {serial} is active but empty")
+            _say("Info", f"Check has found {len(wrong)} errors and {len(empty)} warnings")
+        if wrong:
+            _say("Info", f"Check - found total {len(wrong)}  errors")
+        return len(wrong)
 
     def MakeEvent(self) -> None:
         """``MakeEvent``: the next event, read back with ``GetMCvect`` and ``GetMCwt``."""

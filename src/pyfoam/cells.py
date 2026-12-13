@@ -16,11 +16,12 @@ the cell, and kept.
 
 from __future__ import annotations
 
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
 
-__all__ = ["Cell"]
+__all__ = ["Cell", "faults"]
 
 
 class Cell:
@@ -89,3 +90,28 @@ class Cell:
         self.posi = np.array(posi)
         self.size = np.array(size)
         self.volume = volume
+
+
+def faults(cells: Sequence[Cell]) -> Iterator[tuple[int, str]]:
+    """``TFoam::CheckAll``: each cell but the root that disagrees with its relations, and how."""
+    for cell in cells[1:]:
+        daughters = [cell.dau0, cell.dau1]
+        yield from ((cell.serial, what) for what in _daughter_faults(cell, daughters))
+        parent = cell.parent
+        if parent is not None and parent is not cells[0]:
+            if cell is not parent.dau0 and cell is not parent.dau1:
+                yield cell.serial, "parent not pointing to this cell"
+        for at, daughter in enumerate(daughters):
+            if daughter is not None and daughter.parent is not cell:
+                yield cell.serial, f"daughter {at} not pointing to this cell"
+
+
+def _daughter_faults(cell: Cell, daughters: list[Cell | None]) -> Iterator[str]:
+    """What is wrong with how many daughters a cell has."""
+    missing = daughters.count(None)
+    if missing == 1:
+        yield "has only one daughter"
+    if missing == 2 and not cell.active:
+        yield " has no daughter and is inactive"
+    if missing == 0 and cell.active:
+        yield "has two daughters and is active"

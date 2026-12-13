@@ -48,9 +48,10 @@ class Tally:
 
     def fill(self, pairs: Iterable[tuple[float, float]]) -> None:
         """``Fill(x, w)`` for each pair, one after another with ROOT's own arithmetic."""
-        contents, squares = self.contents.tolist(), None
-        if self.squares is not None:
-            squares = self.squares.tolist()
+        pairs = list(pairs)
+        self._weighted(any(w != 1.0 for _x, w in pairs))
+        contents = self.contents.tolist()
+        squares = None if self.squares is None else self.squares.tolist()
         w0, w1, w2, w3 = self.sums
         for x, w in pairs:
             at = self.found(x)
@@ -68,8 +69,15 @@ class Tally:
             self.squares[:] = squares
         self.sums = w0, w1, w2, w3
 
+    def _weighted(self, asked: bool) -> None:
+        """``TH1::Sumw2``, which a histogram turns on for itself when it is first filled with a
+        weight that is not one: what it counted until then is its own square."""
+        if asked and self.squares is None:
+            self.squares = self.contents.copy()
+
     def fill_many(self, x: Any, w: Any) -> None:
         """A batch at once: the same bins and contents, with the sums added whole."""
+        self._weighted(bool(np.any(w != 1.0)))
         span = self.high - self.low
         inside = (x >= self.low) & (x < self.high)
         at = np.full(x.shape, self.bins + 1, dtype=np.int64)

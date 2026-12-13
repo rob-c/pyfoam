@@ -66,6 +66,12 @@ class Bookings:
         self._searched: list[Any] = []
         self._last: Explored | None = None
         self._generated = array("d")
+        self._held: tuple[list[Tally], list[Tally]] | None = None
+
+    def hold(self, weights: Tally, edges: list[Tally], search: list[Tally]) -> None:
+        """Take up the histograms of a foam built before, which no exploration here made."""
+        self._weights = weights
+        self._held = edges, search
 
     def explored(self, result: Explored) -> None:
         """One more cell explored: its effective events, and what its histograms hold."""
@@ -91,6 +97,8 @@ class Bookings:
 
     def edges(self) -> list[Tally]:
         """``fHistEdg``: along each edge, the weights of the last cell explored."""
+        if self._held is not None:
+            return self._held[0]
         made = [self._edge("HistEdge", "Edge Histogram No. ", k, True) for k in range(self._dim)]
         if self._last is not None:
             for k, tally in enumerate(made):
@@ -101,6 +109,8 @@ class Bookings:
     def search(self) -> list[Tally]:
         """``fHistDbg``: along each edge, the bins of the cut the last search settled on and the
         bins outside it. Nothing empties these, so their entries are every cell's."""
+        if self._held is not None:
+            return self._held[1]
         made = [self._edge("HistDebug", "Debug Histogram ", k, False) for k in range(self._dim)]
         for edges in self._searched:
             _draw_valleys(made, edges)

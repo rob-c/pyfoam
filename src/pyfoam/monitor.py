@@ -42,9 +42,12 @@ class WeightMonitor:
         self.wmax = wmax
         self.bins = bins
         self._counted = Tally("TFoamMaxwt_hst_Wt1", "Histo of weight   ", bins, 0.0, wmax)
-        self._summed = Tally(
-            "TFoamMaxwt_hst_Wt2", "Histo of weight**2", bins, 0.0, wmax, squares=True)
+        self._summed = Tally("TFoamMaxwt_hst_Wt2", "Histo of weight**2", bins, 0.0, wmax)
         self._waiting = array("d")
+
+    def hold(self, counted: Tally, summed: Tally) -> None:
+        """Take up the histograms of a foam whose events were made before."""
+        self._counted, self._summed = counted, summed
 
     def histograms(self) -> tuple[Tally, Tally]:
         """``fWtHst1`` and ``fWtHst2``, with every weight in them."""

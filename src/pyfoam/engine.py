@@ -302,6 +302,15 @@ class Foam:
 
             verbosity.cells(self)
 
+    def resume(self, cells: list[Cell]) -> None:
+        """Take up a foam built before, from its cells: where each is follows from its parents,
+        and the tables events are drawn from follow from the cells. The sums and histograms of
+        what was generated are the caller's to set."""
+        self.cells = cells
+        for cell in cells:
+            cell.place(self.dim)
+        self._make_active_list()
+
     def _grow(self) -> None:
         """``Grow``: cut the cell with the largest driver integral until the cells run out.
 
