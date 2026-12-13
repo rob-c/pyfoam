@@ -146,10 +146,11 @@ installed) takes `--density product|mixture --dim --cells --events
   published reference implementation in the tests. A seed of 0 asks for
   an unrepeatable stream, as in ROOT; it cannot match ROOT's (ROOT's is
   unrepeatable too — it comes from a `TUUID`).
-- ROOT's debug histograms and the predefined/inhibited divisions
-  (`SetInhiDiv`, `SetOptPRD`) are not implemented: they touch neither
-  the foam nor the events. The `TFoamMaxwt` weight monitor is
-  (`pyfoam.monitor`), since `GetWtParams` and `Finalize` read it.
+- The predefined and inhibited divisions (`SetInhiDiv`, `SetOptPRD`) are
+  not implemented. ROOT's histograms are: the `TFoamMaxwt` weight monitor
+  (`pyfoam.monitor`), which `GetWtParams` and `Finalize` read, and the
+  ones a foam keeps for whoever debugs or writes it (`pyfoam.bookings`),
+  made when they are asked for.
 - What a generation reports — `GetIntegMC`, `GetIntNorm`,
   `GetWtParams(eps)` and `Finalize`'s report — is ROOT's to the last
   bit: the same sums in the same order, and on arm64 the same two fused
