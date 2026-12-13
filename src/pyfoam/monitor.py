@@ -8,16 +8,20 @@ largest weight be cut for the average to move by no more than ``eps``?
 That limit is what ``TFoam::GetWtParams`` reports as ``WtMax``, and the
 average over it is the efficiency ``TFoam::Finalize`` prints.
 
-The histograms are kept as two arrays with ROOT's own under- and overflow
-slots, filled by ``TAxis::FindBin``'s own expression, so the limit found is
-the one ROOT finds.
+The histograms are kept with ROOT's own under- and overflow slots, filled by
+``TAxis::FindBin``'s own expression, so the limit found is the one ROOT finds.
+Nobody looks at them between one event and the next, so a weight is only put
+by until somebody does.
 """
 
 from __future__ import annotations
 
+from array import array
 from typing import Any
 
 import numpy as np
+
+from .tally import Tally
 
 __all__ = ["WeightMonitor"]
 
@@ -37,37 +41,44 @@ class WeightMonitor:
     def __init__(self, wmax: float = WMAX, bins: int = BINS) -> None:
         self.wmax = wmax
         self.bins = bins
-        #: How many weights were handed in: the histograms' ``fEntries``.
-        self.entries = 0
-        #: ``TFoamMaxwt_hst_Wt1``: how many weights fell in each bin, underflow first.
-        self.counts = np.zeros(bins + 2)
-        #: ``TFoamMaxwt_hst_Wt2``: the sum of the weights that fell in each bin.
-        self.weights = np.zeros(bins + 2)
+        self._counted = Tally("TFoamMaxwt_hst_Wt1", "Histo of weight   ", bins, 0.0, wmax)
+        self._summed = Tally(
+            "TFoamMaxwt_hst_Wt2", "Histo of weight**2", bins, 0.0, wmax, squares=True)
+        self._waiting = array("d")
 
-    def _bins_of(self, wts: Any) -> Any:
-        """``TAxis::FindBin`` for each weight: 0 below the range, ``bins + 1`` at or above it.
+    def histograms(self) -> tuple[Tally, Tally]:
+        """``fWtHst1`` and ``fWtHst2``, with every weight in them."""
+        if self._waiting:
+            weights, self._waiting = self._waiting, array("d")
+            self._counted.fill((wt, 1.0) for wt in weights)
+            self._summed.fill((wt, wt) for wt in weights)
+        return self._counted, self._summed
 
-        A weight that is not a number fails ROOT's ``x < fXmax`` and so lands
-        in the overflow, as it does here.
-        """
-        wts = np.asarray(wts, dtype=np.float64)
-        inside = (wts >= 0.0) & (wts < self.wmax)
-        found = np.full(wts.shape, self.bins + 1, dtype=np.int64)
-        found[wts < 0.0] = 0
-        found[inside] = 1 + (self.bins * wts[inside] / self.wmax).astype(np.int64)
-        return found
+    @property
+    def entries(self) -> int:
+        """How many weights were handed in: the histograms' ``fEntries``."""
+        return self._counted.entries + len(self._waiting)
+
+    @property
+    def counts(self) -> Any:
+        """``TFoamMaxwt_hst_Wt1``: how many weights fell in each bin, underflow first."""
+        return self.histograms()[0].contents
+
+    @property
+    def weights(self) -> Any:
+        """``TFoamMaxwt_hst_Wt2``: the sum of the weights that fell in each bin."""
+        return self.histograms()[1].contents
 
     def fill(self, wt: float) -> None:
         """``TFoamMaxwt::Fill``: one more weight."""
-        self.fill_many(np.array([wt]))
+        self._waiting.append(wt)
 
     def fill_many(self, wts: Any) -> None:
         """A batch of weights at once, to the same histograms ``fill`` makes one by one."""
         wts = np.asarray(wts, dtype=np.float64)
-        found = self._bins_of(wts)
-        self.entries += int(wts.size)
-        np.add.at(self.counts, found, 1.0)
-        np.add.at(self.weights, found, wts)
+        counted, summed = self.histograms()
+        counted.fill_many(wts, np.ones(wts.shape))
+        summed.fill_many(wts, wts)
 
     def printed(self) -> str:
         """The two lines ``TH1::Print`` writes when ``GetMCeff`` prints its histograms."""

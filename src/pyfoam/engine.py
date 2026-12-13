@@ -34,11 +34,13 @@ algorithm's content:
   samples of the density), but the draws come in blocks rather than one
   event at a time, so the stream — and only the stream — differs.
 
-Left out, because they touch neither the algorithm nor the events: the
-weight histogram, the debug histograms, and the predefined and inhibited
-divisions ROOT's tutorials never set. The ``TFoamMaxwt`` monitor is kept, as
+Left out, because ROOT's tutorials never set them: the predefined and
+inhibited divisions. The ``TFoamMaxwt`` monitor is kept, as
 :mod:`pyfoam.monitor`: it is what ``GetWtParams`` reads its weight limit
-from, and so what ``Finalize`` reports as the efficiency. Where ROOT
+from, and so what ``Finalize`` reports as the efficiency. The histograms no
+event depends on - of the weights, of the last cell's edges and of the search
+for its cut - are what a written foam takes with it, and are made from what
+the build kept when somebody asks: :mod:`pyfoam.bookings`. Where ROOT
 only prints an error and carries on into undefined behaviour — a density
 with no positive value, a cell with no edge to cut — this refuses instead.
 """
@@ -54,16 +56,15 @@ from typing import Any
 
 import numpy as np
 
+from .bookings import Bookings, Explored, effective
 from .cells import Cell
 from .contraction import fmuladd
 from .monitor import WeightMonitor
 from .random import TRandom3
+from .search import HIGH, VLOW, carver, varedu
 
 __all__ = ["Foam"]
 
-#: ``gHigh`` and ``gVlow`` in ``TFoam.cxx``: the starting minimum and maximum.
-HIGH = 1.0e150
-VLOW = -1.0e150
 #: The most candidates one batch of generation looks at at once, to bound memory.
 BATCH = 1 << 20
 #: The 64-bit mask of the mixing function that spawns a cell's random stream.
@@ -250,10 +251,17 @@ class Foam:
         self.prime = 0.0
         self.n_calls = 0
         self.mc_vect: Any = np.zeros(dim)
+        #: ``fAlpha``: the last point drawn, as fractions of its cell.
+        self.alpha: Any = np.zeros(dim)
+        #: The histograms of ``TFoam`` no event depends on, for whoever asks.
+        self.bookings = self._new_bookings()
         self.mc_wt = 0.0
         self._reset_sums()
         self._spare: tuple[Any, Any] | None = None
         self._accept_rate = 0.5
+
+    def _new_bookings(self) -> Bookings:
+        return Bookings(self.name, self.dim, self.n_bin, self.opt_drive, self.max_wt_rej)
 
     def _reset_sums(self) -> None:
         """Zero the sums of the generation's weights, as ``Initialize`` ends by doing."""
@@ -275,6 +283,7 @@ class Foam:
 
             verbosity.header(self)
         root = Cell(None, 0)
+        self.bookings = self._new_bookings()
         self.cells = [root]
         self._drivers = []
         self._explore(root)
@@ -452,7 +461,7 @@ class Foam:
             self._settings, self.density, self.rng, cell.posi, cell.size, cell.volume)
         self._apply_exploration(cell, result)
 
-    def _apply_exploration(self, cell: Cell, result: Any) -> None:
+    def _apply_exploration(self, cell: Cell, result: Explored) -> None:
         """Set an explored cell's cut and integrals, and carry its change up the tree.
 
         ``int_old`` and ``dri_old`` are what the cell's estimates were before
@@ -460,16 +469,18 @@ class Foam:
         takes the difference back out, as ROOT does, so the integrals up the
         tree are always the sums of the active leaves below.
         """
-        best, xdiv, int_true, int_driv, int_prim, calls = result
+        int_true, int_driv = result.intg, result.driv
         int_old, dri_old = cell.intg, cell.driv
-        cell.best, cell.xdiv = best, xdiv
-        cell.intg, cell.driv, cell.prim = int_true, int_driv, int_prim
+        cell.best, cell.xdiv = result.best, result.xdiv
+        cell.intg, cell.driv, cell.prim = int_true, int_driv, result.prim
         parent = cell.parent
         while parent is not None:
             parent.intg = parent.intg + int_true - int_old
             parent.driv = parent.driv + int_driv - dri_old
             parent = parent.parent
-        self.n_calls += calls
+        self.n_calls += len(result.weights)
+        self.alpha = result.alpha[-1]
+        self.bookings.explored(result)
         self._offer(cell)
 
     # -- generation ---------------------------------------------------------------------
@@ -482,8 +493,8 @@ class Foam:
         """
         while True:
             cell = self._gener_cel2()
-            alpha = np.asarray(self.rng.rndm(self.dim))
-            vect = cell.posi + alpha * cell.size
+            self.alpha = np.asarray(self.rng.rndm(self.dim))
+            vect = cell.posi + self.alpha * cell.size
             value = float(np.asarray(self.density(vect.reshape(1, self.dim)),
                                     dtype=np.float64).reshape(1)[0])
             mcwt = cell.volume * value / cell.prim
@@ -556,6 +567,7 @@ class Foam:
         self.wt_max = max(self.wt_max, float(mcwts.max()))
         self.wt_min = min(self.wt_min, float(mcwts.min()))
         self.monitor.fill_many(mcwts)
+        self.bookings.generated_many(mcwts)
         if self.opt_rej != 1:
             self._accept_rate = 1.0
             self._spare = (vects, mcwts)
@@ -581,6 +593,7 @@ class Foam:
         self.wt_max = max(self.wt_max, mcwt)
         self.wt_min = min(self.wt_min, mcwt)
         self.monitor.fill(mcwt)
+        self.bookings.generated(mcwt)
 
     def _accept(self, mcwt: float) -> bool:
         """The rejection that makes events of weight one, drawing one number."""
@@ -684,7 +697,7 @@ class Foam:
 
 def _explore_core(
     settings: _Settings, density: Density, rng: Any, posi: Any, size: Any, volume: float,
-) -> tuple[int, float, float, float, float, int]:
+) -> Explored:
     """``Explore`` of a cell whose geometry is known: its cut, and its three integrals.
 
     Everything the caller needs to bookkeep — and nothing it already knows —
@@ -696,15 +709,15 @@ def _explore_core(
     int_true = sums[0] / (nev_mc + 0.000001)
     content = _edge_histogram(alpha, wt, settings.n_bin)
     if settings.opt_drive == 1:
-        sumw2 = _edge_histogram(alpha, wt * wt, settings.n_bin)
-        best, xdiv = _varedu(sums, nev_mc, content, sumw2)
+        sumw2 = _edge_squares(alpha, wt, settings.n_bin)
+        best, xdiv = varedu(sums, nev_mc, content, sumw2)
         int_prim = math.sqrt(sums[1] / nev_mc)
         int_driv = int_prim - int_true
     else:
-        best, xdiv = _carver(content)
+        best, xdiv = carver(content)
         int_prim = float(np.fmax.reduce(wt, initial=VLOW))
         int_driv = int_prim - int_true
-    return best, xdiv, int_true, int_driv, int_prim, int(alpha.shape[0])
+    return Explored(best, xdiv, int_true, int_driv, int_prim, alpha, wt, content, sums)
 
 
 def _sample(
@@ -722,15 +735,15 @@ def _sample(
     threshold = n_bin * ev_per_bin
     first = min(n_sampl, max(threshold - 1, 1))
     alpha, wt = _weights(density, rng, posi, size, volume, first, settings.dim)
-    sums = [float(np.cumsum(wt)[-1]), float(np.cumsum(wt * wt)[-1])]
+    sums = [float(np.cumsum(wt)[-1]), _squares_added(wt, 0.0)]
     alphas, wts = [alpha], [wt]
     for _ in range(first, n_sampl):
-        if _nev_eff(sums) >= threshold:
+        if effective(sums) >= threshold:
             break
         alpha, wt = _weights(density, rng, posi, size, volume, 1, settings.dim)
         one = float(wt[0])
         sums[0] += one
-        sums[1] += one * one
+        sums[1] = fmuladd(one, one, sums[1])
         alphas.append(alpha)
         wts.append(wt)
     return np.concatenate(alphas), np.concatenate(wts), sums
@@ -746,9 +759,11 @@ def _weights(
     return alpha, volume * values
 
 
-def _nev_eff(sums: list[float]) -> float:
-    """The effective number of events of an exploration so far, ``(sum w)**2 / sum w**2``."""
-    return 0.0 if sums[1] == 0.0 else sums[0] * sums[0] / sums[1]
+def _squares_added(weights: Any, total: float) -> float:
+    """``sum += w*w`` for each weight in turn: one rounding a step where ROOT's compiler fuses."""
+    for w in weights.tolist():
+        total = fmuladd(w, w, total)
+    return total
 
 
 def _edge_histogram(alpha: Any, weights: Any, n_bin: int) -> Any:
@@ -765,135 +780,12 @@ def _edge_histogram(alpha: Any, weights: Any, n_bin: int) -> Any:
     return np.bincount(bins.ravel(), weights=spread, minlength=dim * n_bin).reshape(dim, n_bin)
 
 
-# -- the two cut searches ---------------------------------------------------------------
-
-
-def _carver(content: Any) -> tuple[int, float]:
-    """``Carver``: the edge and cut that carve away the most of the maximum weight.
-
-    For each edge, the carve is how far the bins fall below the highest one;
-    the edge with the largest total is cut at the lower end of its deepest
-    valley (or its upper end, when the valley starts at the edge). An edge
-    whose every bin is negative stops the search where it is, as in ROOT.
-    """
-    k_best, x_best = -1, 0.5
-    carv_max = VLOW
-    n_bin = content.shape[1]
-    for k, row in enumerate(content):
-        bins = [float(b) for b in row]
-        bin_max, carv_tot = _carve_total(bins)
-        if bin_max < 0:
-            return k_best, x_best
-        if carv_tot > carv_max:
-            carv_max = carv_tot
-            j_low, j_up = _deepest_valley(bins, bin_max)
-            k_best = k
-            x_best = j_low / n_bin if j_low != 0 else (j_up + 1) / n_bin
-    return k_best, x_best
-
-
-def _carve_total(bins: list[float]) -> tuple[float, float]:
-    """The highest bin (``TMath::Max`` from ``gVlow``) and how far all bins fall below it."""
-    bin_max = VLOW
-    for b in bins:
-        bin_max = bin_max if bin_max >= b else b
-    carv_tot = 0.0
-    for b in bins:
-        carv_tot = carv_tot + (bin_max - b)
-    return bin_max, carv_tot
-
-
-def _deepest_valley(bins: list[float], bin_max: float) -> tuple[int, int]:
-    """The first and last bin of the run carving most below ``bin_max``, first found first."""
-    j_low, j_up = 0, len(bins) - 1
-    carv_one = VLOW
-    for i, the_bin in enumerate(bins):
-        i_low = _walk(bins, the_bin, range(i, -1, -1))
-        i_up = _walk(bins, the_bin, range(i, len(bins)))
-        carve = (i_up - i_low + 1) * (bin_max - the_bin)
-        if carve > carv_one:
-            carv_one, j_low, j_up = carve, i_low, i_up
-    return j_low, j_up
-
-
-def _walk(bins: list[float], level: float, steps: range) -> int:
-    """How far from its start ``steps`` goes before reaching a bin above ``level``."""
-    reached = steps[0]
-    for j in steps:
-        if level < bins[j]:
-            break
-        reached = j
-    return reached
-
-
-def _varedu(sums: list[float], nent: float, content: Any, sumw2: Any) -> tuple[int, float]:
-    """``Varedu``: the edge and cut that most reduce the spread of the weights.
-
-    For each edge, every run of bins is tried as the inside of a cut; the
-    edge whose best run gains most over the uncut cell wins, cut at the
-    run's lower end (or upper end, when the run starts at the edge). Its
-    arithmetic is ROOT's, square roots of NaN and all: the runs are summed
-    left to right exactly as ROOT's ``for`` loops add them (``cumsum``, not
-    ``sum``), each bin's error is the square of the square root of its
-    entry, and the spreads are ROOT's expression evaluated elementwise, so
-    the answer is the same to the last bit as the loops ROOT wrote.
-
-    ROOT records an improvement with ``>=``, so of equal gains the last edge
-    wins, and inside an edge the first run of the smallest spread; both are
-    kept here.
-    """
-    n_bin = content.shape[1]
-    with np.errstate(all="ignore"):
-        ssw = np.sqrt(np.float64(sums[1])) / np.sqrt(np.float64(nent))
-        bests, x_mins, x_maxs = _best_runs(sums[1], content, sumw2, float(nent), n_bin)
-        gains = np.where(bests < HIGH, ssw - bests, 0.0)
-        if np.any(gains >= 0.0):
-            k_best = int(np.flatnonzero(gains == gains.max())[-1])
-            x_min, x_max = float(x_mins[k_best]), float(x_maxs[k_best])
-            return k_best, (x_max if int(n_bin * x_min) == 0 else x_min)
-    return -1, 0.5
-
-
-def _best_runs(
-    sums_all: float, content: Any, sumw2: Any, nent: float, n_bin: int,
-) -> tuple[Any, Any, Any]:
-    """Every edge's best run of bins: the smallest spread, and the run, first found first.
-
-    A row of the triangle for edge ``k`` is ``cumsum`` of the bins from
-    ``j_lo`` up — ROOT's running sum, in its order — so the values are the
-    ones its loop computes, not the differences of a total. The runs a row
-    never reaches are NaN, which no comparison in ROOT ever selects and
-    ``nanargmin`` passes over here; the first of the smallest wins there as
-    the first strict improvement wins in the loop. An edge whose runs are
-    all NaN keeps ROOT's starting answers: the spread ``gHigh`` and a cut at
-    zero.
-    """
-    dims = content.shape[0]
-    bests = np.full(dims, HIGH)
-    x_mins = np.zeros(dims)
-    x_maxs = np.zeros(dims)
-    steps = np.arange(n_bin)
-    with np.errstate(all="ignore"):
-        for k in range(dims):
-            errors = np.square(np.sqrt(np.asarray(sumw2[k], dtype=np.float64)))
-            row = np.asarray(content[k], dtype=np.float64)
-            asw = np.full((n_bin, n_bin), np.nan)
-            assw = np.full((n_bin, n_bin), np.nan)
-            for start in range(n_bin):
-                length = n_bin - start
-                asw[start, :length] = np.cumsum(row[start:])
-                assw[start, :length] = np.cumsum(errors[start:])
-            x_lo = (np.arange(1, n_bin + 1) - 1.0) / n_bin
-            x_up = (np.arange(1, n_bin + 1)[:, None] + steps) * 1.0 / n_bin
-            widths = x_up - x_lo[:, None]
-            inside = np.sqrt(assw) / np.sqrt(nent * widths) * widths
-            rest = 1.0 - x_up + x_lo[:, None]
-            outside = np.sqrt(sums_all - assw) / np.sqrt(nent * rest) * rest
-            spread = (inside + outside).ravel()
-            if not np.all(np.isnan(spread)):
-                at = int(np.nanargmin(spread))
-                start, step = at // n_bin, at % n_bin
-                bests[k] = spread[at]
-                x_mins[k] = x_lo[start]
-                x_maxs[k] = (start + 1 + step) * 1.0 / n_bin
-    return bests, x_mins, x_maxs
+def _edge_squares(alpha: Any, weights: Any, n_bin: int) -> Any:
+    """The same histograms' ``fSumw2``: the squares of the weights, added as ``Fill`` adds them."""
+    rows = []
+    for along in (n_bin * alpha).astype(np.int64).T.tolist():
+        row = [0.0] * n_bin
+        for at, w in zip(along, weights.tolist(), strict=True):
+            row[at] = fmuladd(w, w, row[at])
+        rows.append(row)
+    return np.array(rows)
